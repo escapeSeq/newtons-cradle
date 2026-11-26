@@ -1,33 +1,33 @@
 export const PHYSICS = {
   BALL_RADIUS: 0.026,
+  /** Solid steel sphere of radius 26 mm: 7850 kg/m³ · 4/3·π·r³ ≈ 0.58 kg. */
+  BALL_MASS: 0.58,
   STRING_LENGTH: 0.34,
   NUM_BALLS: 5,
   PIVOT_Y: 1.5,
   GRAVITY: -9.81,
-  /** Balls touch at rest (no gap). The faithful Hertzian contact below carries
-   *  a solitary compression wave through the row, so no decoupling gap is
-   *  needed — this is the real "one in, one out" mechanism, not a fake. */
-  BALL_GAP: 0,
-  /** Hertzian sphere-sphere contact stiffness: F = k·δ^EXP. The NONLINEAR
-   *  exponent (1.5) is the crucial bit — a nonlinear contact chain propagates a
-   *  localized solitary wave (Nesterenko soliton) instead of dispersing the
-   *  pulse, which is precisely why a real cradle ejects exactly one ball.
-   *  Real steel k is astronomically higher; this is "stiff enough" to be crisp
-   *  while remaining stable at the sub-step size below. */
-  CONTACT_STIFFNESS: 3.5e6,
+  /** A tiny (0.2 mm, invisible at this scale) gap between resting balls, as in
+   *  real cradles. With stiff steel contacts the impact is over long before
+   *  the gap closes, so the momentum hops ball-to-ball as a clean sequence of
+   *  equal-mass elastic collisions and exactly as many balls leave as came in.
+   *  With zero gap the pulse disperses and the middle balls start to wobble. */
+  BALL_GAP: 0.0002,
+  /** Hertzian sphere-sphere contact stiffness: F = k·δ^EXP (N/m^1.5). Steel on
+   *  steel is ~1e10; 1e9 keeps impacts sub-millisecond (shorter than the gap
+   *  closing time) while staying stable at the fixed TIMESTEP below. */
+  CONTACT_STIFFNESS: 1e9,
   CONTACT_EXPONENT: 1.5,
   /** Hunt–Crossley dissipation: F = k·δ^EXP·(1 + DISS·δ̇). Restitution is
-   *  emergent, roughly e ≈ 1 − DISS·v_impact (0 = perfectly elastic). This
-   *  near-zero value targets e ≈ 0.99999 — essentially lossless collisions, so
-   *  the cradle keeps almost all its energy at each impact. */
+   *  emergent, roughly e ≈ 1 − DISS·v_impact (0 = perfectly elastic). */
   CONTACT_DISSIPATION: 0.00001,
-  /** Light air drag on each swing (∝ angular velocity) so the cradle slowly
-   *  winds down over many swings, as a real one does. */
-  AIR_DAMPING: 0.08,
-  /** Fixed sub-steps per rendered frame. The stiff contact + explicit-ish
-   *  integration needs a small dt to stay stable and to resolve the short
-   *  collision and its wave; ~160 keeps it crisp without taxing the CPU. */
-  SUBSTEPS: 160,
+  /** Light air drag on each swing (∝ angular velocity, 1/s) so the cradle
+   *  slowly winds down over many swings, as a real one does. */
+  AIR_DAMPING: 0.03,
+  /** Fixed physics step (s). Decoupled from the display frame rate so the
+   *  stiff contacts behave identically at 30, 60 or 144 Hz. */
+  TIMESTEP: 1 / 72000,
+  /** Cap on steps per rendered frame (≈ 1/30 s) to avoid a spiral of death. */
+  MAX_STEPS_PER_FRAME: 2400,
 }
 
 /** Classic chrome tube-frame dimensions (round bent tubing). */
@@ -83,4 +83,45 @@ export const VIEWPORT = {
   fov: 38,
   minDistance: 0.5,
   maxDistance: 1.9,
+}
+
+/** Surface materials, shared by the raster view and the WebGPU path tracer. */
+export const MATERIALS = {
+  ball: { color: '#c8ccd4', roughness: 0.05, metalness: 1 },
+  frame: { color: '#dfe3e8', roughness: 0.05, metalness: 1 },
+  /** Dark, slightly glossy floor: soft reflections of the cradle, no mirror. */
+  floor: { color: '#101018', roughness: 0.55, metalness: 0.1 },
+  string: { color: '#15171c', roughness: 0.9, metalness: 0 },
+}
+
+/** Warehouse HDRI — chrome only looks as good as what it reflects, and this
+ *  one gives the balls rich structure. Same file as drei's `warehouse` preset,
+ *  loaded by URL so the raster view and the WebGPU path tracer share it. */
+export const LIGHTING = {
+  ENV_URL:
+    'https://raw.githack.com/pmndrs/drei-assets/456060a26bbeb8fdf79326f224b6d99b8bcce736/hdri/empty_warehouse_01_1k.hdr',
+  ENV_INTENSITY: 1.2,
+  AMBIENT: 0.15,
+  BACKGROUND: '#0a0c12',
+  SUN_POSITION: [4, 8, 3],
+  SUN_INTENSITY: 1.2,
+  SUN_COLOR: '#fff0d4',
+  /** Angular radius of the key light (rad): bigger = softer shadows. */
+  SUN_ANGULAR_RADIUS: 0.06,
+}
+
+/** Path tracer settings (WebGPU path; the WebGL fallback uses the same bounces). */
+export const RAYTRACING = {
+  MAX_BOUNCES: 10,
+  MAX_SAMPLES: 2048,
+  /** Raise later mirror bounces' roughness after a rough one (kills fireflies). */
+  FILTERED_GLOSSY: 0.5,
+  FIREFLY_CLAMP: 20,
+  /** Thin-lens depth of field, focused on the middle ball. */
+  APERTURE: 0.0035,
+  /** Max per-pixel resolution multiplier (caps work on high-DPI screens). */
+  MAX_DPR: 1.5,
+  /** While the cradle moves, blend new frames over old ones with at least this
+   *  weight: a short, motion-blur-like trail instead of raw 1-frame noise. */
+  MOTION_BLEND: 0.45,
 }

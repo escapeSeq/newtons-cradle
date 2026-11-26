@@ -90,3 +90,14 @@
   pointer-events: none;
   background: linear-gradient(to top, rgba(10, 12, 18, 0.7), transparent);
 }
+
+.app canvas.rt-canvas {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  visibility: hidden;
+}
+
+.app canvas.rt-canvas.active {
+  visibility: visible;
+}

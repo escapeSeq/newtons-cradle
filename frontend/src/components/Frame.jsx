@@ -1,6 +1,6 @@
 import { useMemo, memo } from 'react'
 import * as THREE from 'three'
-import { FRAME, railHalfSpanX, railY, baseY } from '../constants'
+import { FRAME, MATERIALS, railHalfSpanX, railY, baseY } from '../constants'
 
 const _up = new THREE.Vector3(0, 1, 0)
 
@@ -36,9 +36,7 @@ function Frame() {
   const material = useMemo(
     () =>
       new THREE.MeshPhysicalMaterial({
-        color: '#dfe3e8',
-        metalness: 1,
-        roughness: 0.05,
+        ...MATERIALS.frame,
         envMapIntensity: 1.6,
       }),
     [],

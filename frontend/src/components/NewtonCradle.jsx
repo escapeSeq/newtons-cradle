@@ -1,7 +1,7 @@
 import { useRef, memo, useEffect } from 'react'
 import { useFrame, useThree } from '@react-three/fiber'
 import * as THREE from 'three'
-import { PHYSICS, FRAME, ballX } from '../constants'
+import { PHYSICS, FRAME, MATERIALS, ballX } from '../constants'
 
 const {
   NUM_BALLS,
@@ -13,13 +13,17 @@ const {
   CONTACT_EXPONENT: EXP,
   CONTACT_DISSIPATION: DISS,
   AIR_DAMPING,
-  SUBSTEPS,
+  BALL_MASS: M,
+  TIMESTEP: H,
+  MAX_STEPS_PER_FRAME,
 } = PHYSICS
 
 const G = -GRAVITY // positive magnitude (m/s^2)
 const TWO_R = R * 2
 const MAX_SWING = 1.4 // rad, clamp for dragging
 const MOTION_EPS = 0.02 // rad/s below which a ball counts as "still"
+const MAX_DRAG_OMEGA = 12 // rad/s, cap on the velocity a flick can impart
+const INV_ML2 = 1 / (M * L * L) // contact torque -> angular acceleration
 
 /**
  * Physically faithful Newton's cradle.
@@ -27,12 +31,13 @@ const MOTION_EPS = 0.02 // rad/s below which a ball counts as "still"
  * Each ball is a simple pendulum (one DOF: swing angle θ about its own pivot).
  * Adjacent balls interact through a Hertzian contact spring, F = K·δ^1.5, with
  * Hunt–Crossley dissipation for a near-1 restitution. Integrated with a small
- * fixed sub-step using semi-implicit (symplectic) Euler so energy is well
- * behaved. The nonlinear contact makes the row carry a solitary compression
- * wave, so striking one end ejects exactly one ball on the far end while the
- * middle balls stay put — the genuine mechanism, not a tuned approximation.
+ * fixed time step (independent of frame rate) using semi-implicit
+ * (symplectic) Euler so energy is well behaved. The balls hang with a tiny
+ * gap and the contacts are steel-stiff, so momentum hops along the row as a
+ * sequence of near-elastic equal-mass collisions: N balls in, N balls out,
+ * with the middle balls staying put.
  */
-function NewtonCradle({ onDraggingChange, motionRef }) {
+function NewtonCradle({ onDraggingChange, motionRef, ballPositionsRef, frozen = false }) {
   const { camera, pointer, gl } = useThree()
 
   const ballRefs = useRef([])
@@ -43,6 +48,7 @@ function NewtonCradle({ onDraggingChange, motionRef }) {
   const omega = useRef(new Float64Array(NUM_BALLS))
   const alpha = useRef(new Float64Array(NUM_BALLS))
   const dragIndex = useRef(null)
+  const accumulator = useRef(0)
 
   const pivotX = useRef(Array.from({ length: NUM_BALLS }, (_, i) => ballX(i)))
   const raycaster = useRef(new THREE.Raycaster())
@@ -67,6 +73,7 @@ function NewtonCradle({ onDraggingChange, motionRef }) {
     const al = alpha.current
     const px = pivotX.current
     const dt = Math.min(delta, 1 / 30) // clamp to avoid blow-ups on frame hitches
+    if (dt <= 0) return
 
     // --- Drag: drive the grabbed ball's angle straight from the pointer ---
     const di = dragIndex.current
@@ -74,15 +81,36 @@ function NewtonCradle({ onDraggingChange, motionRef }) {
       raycaster.current.setFromCamera(pointer, camera)
       if (raycaster.current.ray.intersectPlane(dragPlane.current, hitPoint.current)) {
         let target = Math.atan2(hitPoint.current.x - px[di], PIVOT_Y - hitPoint.current.y)
-        target = Math.max(-MAX_SWING, Math.min(MAX_SWING, target))
-        om[di] = (target - th[di]) / dt // so a flick imparts velocity on release
+        // Don't let the kinematic ball be shoved into its neighbours: the stiff
+        // contact would turn that overlap into an enormous force.
+        let lo = -MAX_SWING
+        let hi = MAX_SWING
+        if (di > 0) {
+          const limitX = px[di - 1] + L * Math.sin(th[di - 1]) + TWO_R
+          lo = Math.max(lo, Math.asin(Math.max(-1, Math.min(1, (limitX - px[di]) / L))))
+        }
+        if (di < NUM_BALLS - 1) {
+          const limitX = px[di + 1] + L * Math.sin(th[di + 1]) - TWO_R
+          hi = Math.min(hi, Math.asin(Math.max(-1, Math.min(1, (limitX - px[di]) / L))))
+        }
+        target = Math.max(lo, Math.min(hi, target))
+        const w = (target - th[di]) / dt // so a flick imparts velocity on release
+        om[di] = Math.max(-MAX_DRAG_OMEGA, Math.min(MAX_DRAG_OMEGA, w))
         th[di] = target
       }
     }
 
     // --- Integrate the pendulum chain with stiff Hertzian contacts ---
-    const h = dt / SUBSTEPS
-    for (let s = 0; s < SUBSTEPS; s++) {
+    // Frozen ("photo mode"): time stops, but a grabbed ball can still be posed.
+    if (frozen) {
+      accumulator.current = 0
+      if (di == null) om.fill(0)
+    }
+    const h = H
+    accumulator.current = Math.min(accumulator.current + dt, MAX_STEPS_PER_FRAME * H)
+    const steps = frozen ? 0 : Math.floor(accumulator.current / H)
+    accumulator.current -= steps * H
+    for (let s = 0; s < steps; s++) {
       for (let i = 0; i < NUM_BALLS; i++) {
         al[i] = -(G / L) * Math.sin(th[i]) // gravity (per unit mass; mass cancels)
       }
@@ -128,8 +156,8 @@ function NewtonCradle({ onDraggingChange, motionRef }) {
         // torque about each pivot: τ = R×F, R = (L·sinθ, -L·cosθ)
         const tauI = L * si * -Fy - -L * ci * -Fx
         const tauJ = L * sj * Fy - -L * cj * Fx
-        al[i] += tauI / (L * L)
-        al[j] += tauJ / (L * L)
+        al[i] += tauI * INV_ML2
+        al[j] += tauJ * INV_ML2
       }
 
       for (let i = 0; i < NUM_BALLS; i++) {
@@ -150,7 +178,8 @@ function NewtonCradle({ onDraggingChange, motionRef }) {
 
       const mesh = ballRefs.current[i]
       if (mesh) mesh.position.set(cx, cy, 0)
-      if (Math.abs(om[i]) > MOTION_EPS) moving = true
+      if (ballPositionsRef?.current) ballPositionsRef.current.set([cx, cy, 0], i * 3)
+      if (!frozen && Math.abs(om[i]) > MOTION_EPS) moving = true
 
       // string attach point on the ball surface, toward the pivot
       const ddx = px[i] - cx
@@ -204,8 +233,8 @@ function NewtonCradle({ onDraggingChange, motionRef }) {
             if (dragIndex.current == null) gl.domElement.style.cursor = 'auto'
           }}
         >
-          <sphereGeometry args={[R, 64, 64]} />
-          <meshPhysicalMaterial color="#c8ccd4" metalness={1} roughness={0.05} envMapIntensity={1.4} />
+          <sphereGeometry args={[R, 32, 32]} />
+          <meshPhysicalMaterial {...MATERIALS.ball} envMapIntensity={1.4} />
         </mesh>
       ))}
 
@@ -213,11 +242,11 @@ function NewtonCradle({ onDraggingChange, motionRef }) {
         <group key={`s${i}`}>
           <line ref={(el) => (lineFrontRefs.current[i] = el)}>
             <bufferGeometry />
-            <lineBasicMaterial color="#15171c" transparent opacity={0.5} />
+            <lineBasicMaterial color={MATERIALS.string.color} transparent opacity={0.5} />
           </line>
           <line ref={(el) => (lineBackRefs.current[i] = el)}>
             <bufferGeometry />
-            <lineBasicMaterial color="#15171c" transparent opacity={0.5} />
+            <lineBasicMaterial color={MATERIALS.string.color} transparent opacity={0.5} />
           </line>
         </group>
       ))}
